@@ -1,0 +1,179 @@
+#!/bin/bash
+# Claude Code statusline — only values reported directly by the harness
+
+input=$(cat)
+
+# ---- color helpers ----
+use_color=1
+[ -n "$NO_COLOR" ] && use_color=0
+clr() { [ "$use_color" -eq 1 ] && printf '\033[%sm' "$1"; }
+rst() { [ "$use_color" -eq 1 ] && printf '\033[0m'; }
+
+CLR_DIR='38;5;117'    # sky blue
+CLR_GIT='38;5;150'    # soft green
+CLR_MODEL='38;5;147'  # light purple
+CLR_FAST='38;5;220'   # bright gold
+CLR_COST='38;5;222'   # light gold
+CLR_DIFF='38;5;245'   # gray
+CLR_SEP='38;5;240'    # dim gray separator
+CLR_USER='38;5;110'   # muted blue
+CLR_BURN='38;5;209'   # amber
+CLR_EMPTY='38;5;203'  # red — projected to hit the cap before it resets
+CLR_SAFE='38;5;114'   # green — projected to survive the window
+
+sep() { printf ' %s·%s ' "$(clr $CLR_SEP)" "$(rst)"; }
+
+# The harness reports percentages as floats (e.g. 29.999999999) — round before
+# printing and before any integer comparison, which would otherwise error out.
+round() { [ -n "$1" ] && printf '%.0f' "$1" 2>/dev/null; }
+
+usage_color() {
+  if   [ "$1" -ge 85 ]; then printf '38;5;203'
+  elif [ "$1" -ge 60 ]; then printf '38;5;215'
+  else printf '38;5;158'; fi
+}
+fmt_hm() {
+  if date -r 0 +%s >/dev/null 2>&1; then date -r "$1" +"%H:%M"; else date -d "@$1" +"%H:%M"; fi
+}
+fmt_day_hm() {
+  if date -r 0 +%s >/dev/null 2>&1; then date -r "$1" +"%a %H:%M"; else date -d "@$1" +"%a %H:%M"; fi
+}
+
+# ---- burn rate ----
+# Samples of (time, used%) are kept per limit window so the statusline can
+# derive a slope. The window's resets_at doubles as the file header: when it
+# changes the quota rolled over, so the old samples are dropped.
+# Args: name pct reset_epoch lookback_s min_span_s sample_interval_s
+# Prints "<percent_per_hour> <exhaustion_epoch>", or nothing when the history
+# is too short or usage has not moved.
+burn_rate() {
+  local file="$HOME/.claude/cache/statusline-burn-$1" tmp
+  mkdir -p "$HOME/.claude/cache"
+  [ -f "$file" ] || : > "$file"
+  tmp="$file.$$"
+  awk -v now="$(date +%s)" -v pct="$2" -v marker="$3" -v look="$4" \
+      -v minspan="$5" -v interval="$6" -v out="$tmp" '
+    BEGIN { n = 0 }
+    NR == 1 { if ($0 != marker) stale = 1; next }
+    !stale && $1 + 0 >= now - look && $1 + 0 <= now { t[n] = $1 + 0; p[n] = $2 + 0; n++ }
+    END {
+      span = n ? now - t[0] : 0
+      delta = n ? pct - p[0] : 0
+      if (!n || now - t[n-1] >= interval) { t[n] = now; p[n] = pct; n++ }
+      printf("%s\n", marker) > out
+      for (i = 0; i < n; i++) printf("%d %s\n", t[i], p[i]) > out
+      close(out)
+      if (span < minspan || delta <= 0 || pct >= 100) exit
+      rate = delta / span * 3600
+      printf "%.2f %d\n", rate, now + (100 - pct) / rate * 3600
+    }
+  ' "$file" 2>/dev/null
+  mv -f "$tmp" "$file" 2>/dev/null || rm -f "$tmp"
+}
+
+fmt_rate() { # trims to one decimal below 10, whole numbers above
+  awk -v r="$1" 'BEGIN { printf (r < 10 ? "%.1f" : "%.0f"), r }'
+}
+
+# ---- extract data ----
+current_dir=$(echo "$input" | jq -r '.workspace.current_dir // .cwd // "?"' 2>/dev/null | sed "s|^$HOME|~|")
+model_name=$(echo "$input" | jq -r '.model.display_name // "Claude"' 2>/dev/null)
+fast_mode=$(echo "$input" | jq -r '.fast_mode // false' 2>/dev/null)
+
+# ---- account (not in the statusline payload — read from ~/.claude.json) ----
+# That file is ~300 KB and rarely changes, so cache the field we need.
+acct_src="$HOME/.claude.json"
+acct_cache="$HOME/.claude/cache/statusline-account"
+if [ -r "$acct_src" ]; then
+  if [ ! -f "$acct_cache" ] || [ "$acct_src" -nt "$acct_cache" ]; then
+    mkdir -p "$(dirname "$acct_cache")"
+    jq -r '.oauthAccount.emailAddress // ""' "$acct_src" > "$acct_cache" 2>/dev/null
+  fi
+  read -r acct_email < "$acct_cache" 2>/dev/null
+fi
+
+# ---- git ----
+git_branch=""
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  git_branch=$(git branch --show-current 2>/dev/null || git rev-parse --short HEAD 2>/dev/null)
+fi
+
+# ---- context window ----
+ctx_rem=$(round "$(echo "$input" | jq -r '.context_window.remaining_percentage // empty' 2>/dev/null)")
+ctx_txt="" CLR_CTX='1;37'
+if [ -n "$ctx_rem" ] 2>/dev/null; then
+  if   [ "$ctx_rem" -le 20 ]; then CLR_CTX='38;5;203'
+  elif [ "$ctx_rem" -le 40 ]; then CLR_CTX='38;5;215'
+  else CLR_CTX='38;5;158'; fi
+  ctx_txt="${ctx_rem}%"
+fi
+
+# ---- rate limits (reported by Claude Code itself) ----
+rl5=$(round "$(echo "$input" | jq -r '.rate_limits.five_hour.used_percentage // empty' 2>/dev/null)")
+rl5_reset=$(echo "$input" | jq -r '.rate_limits.five_hour.resets_at // empty' 2>/dev/null)
+rl7=$(round "$(echo "$input" | jq -r '.rate_limits.seven_day.used_percentage // empty' 2>/dev/null)")
+rl7_reset=$(echo "$input" | jq -r '.rate_limits.seven_day.resets_at // empty' 2>/dev/null)
+
+five_txt=""
+if [ -n "$rl5" ]; then
+  five_txt="$(clr "$(usage_color "$rl5")")⏳ 5h ${rl5}%"
+  [ -n "$rl5_reset" ] && five_txt="${five_txt} →$(fmt_hm "$rl5_reset")"
+  five_txt="${five_txt}$(rst)"
+  read -r rate5 eta5 < <(burn_rate 5h "$rl5" "${rl5_reset:-0}" 2700 300 60)
+  if [ -n "$rate5" ]; then
+    five_txt="${five_txt} $(clr $CLR_BURN)🔥$(fmt_rate "$rate5")%/h$(rst)"
+    if [ -n "$rl5_reset" ] && [ "$eta5" -ge "$rl5_reset" ] 2>/dev/null; then
+      five_txt="${five_txt} $(clr $CLR_SAFE)✓$(rst)"
+    else
+      five_txt="${five_txt} $(clr $CLR_EMPTY)⌛$(fmt_hm "$eta5")$(rst)"
+    fi
+  fi
+fi
+week_txt=""
+if [ -n "$rl7" ]; then
+  week_txt="$(clr "$(usage_color "$rl7")")📅 7d ${rl7}%$(rst)"
+  read -r rate7 eta7 < <(burn_rate 7d "$rl7" "${rl7_reset:-0}" 86400 1800 300)
+  if [ -n "$rate7" ]; then
+    week_txt="${week_txt} $(clr $CLR_BURN)🔥$(fmt_rate "$(awk -v r="$rate7" 'BEGIN{printf "%.4f", r*24}')")%/d$(rst)"
+    if [ -n "$rl7_reset" ] && [ "$eta7" -ge "$rl7_reset" ] 2>/dev/null; then
+      week_txt="${week_txt} $(clr $CLR_SAFE)✓$(rst)"
+    else
+      week_txt="${week_txt} $(clr $CLR_EMPTY)⌛$(fmt_day_hm "$eta7")$(rst)"
+    fi
+  fi
+fi
+
+# ---- cost (API-equivalent estimate) / diff ----
+cost_usd=$(echo "$input" | jq -r '.cost.total_cost_usd // empty' 2>/dev/null)
+added=$(echo "$input" | jq -r '.cost.total_lines_added // 0' 2>/dev/null)
+removed=$(echo "$input" | jq -r '.cost.total_lines_removed // 0' 2>/dev/null)
+
+cost_txt=""
+[[ "$cost_usd" =~ ^[0-9.]+$ ]] && cost_txt="$(clr $CLR_COST)💰 ~\$$(printf '%.2f' "$cost_usd")$(rst)"
+diff_txt=""
+if [ "$added" -gt 0 ] 2>/dev/null || [ "$removed" -gt 0 ] 2>/dev/null; then
+  diff_txt="$(clr $CLR_DIFF)📝 +${added}/-${removed}$(rst)"
+fi
+
+# ---- render ----
+printf '📁 %s%s%s' "$(clr $CLR_DIR)" "$current_dir" "$(rst)"
+[ -n "$git_branch" ] && printf '  🌿 %s%s%s' "$(clr $CLR_GIT)" "$git_branch" "$(rst)"
+printf '  🤖 %s%s%s' "$(clr $CLR_MODEL)" "$model_name" "$(rst)"
+[ "$fast_mode" = "true" ] && printf ' %s⚡%s' "$(clr $CLR_FAST)" "$(rst)"
+[ -n "$ctx_txt" ] && printf '  🧠 %s%s%s' "$(clr $CLR_CTX)" "$ctx_txt" "$(rst)"
+
+parts=()
+[ -n "$acct_email" ] && parts+=("$(clr $CLR_USER)👤 ${acct_email}$(rst)")
+[ -n "$five_txt" ] && parts+=("$five_txt")
+[ -n "$week_txt" ] && parts+=("$week_txt")
+[ -n "$cost_txt" ] && parts+=("$cost_txt")
+[ -n "$diff_txt" ] && parts+=("$diff_txt")
+
+if [ "${#parts[@]}" -gt 0 ]; then
+  printf '\n'
+  for i in "${!parts[@]}"; do
+    [ "$i" -gt 0 ] && sep
+    printf '%s' "${parts[$i]}"
+  done
+fi
+printf '\n'
