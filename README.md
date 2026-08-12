@@ -49,16 +49,24 @@ rate; `(100 − used) / rate` gives the exhaustion time. The header is the trick
 honest — when `resets_at` changes the quota has rolled over, so the old samples are dropped
 rather than averaged into a new window.
 
-| Window | Lookback | History needed | Sample interval |
-|---|---|---|---|
-| 5-hour | 45 min | 5 min | 60 s |
-| 7-day | 24 h | 30 min | 5 min |
+| Window | Lookback | History needed | Movement needed | Sample interval |
+|---|---|---|---|---|
+| 5-hour | 45 min | 5 min | 1% | 60 s |
+| 7-day | 24 h | 30 min | 3% | 5 min |
 
-The rate stays hidden until there is enough history, and while usage is flat. Samples only
-accumulate while a Claude Code session is open, and `used_percentage` arrives as whole
-integers, so the first readings are coarse — the lookback smooths that out. Concurrent sessions
-share the files and all write the same account-wide numbers, so they simply feed each other
-more samples.
+The **movement** column is the one that matters. `used_percentage` arrives as whole integers,
+so a 1% delta is mostly quantisation error: measured across half an hour it projects to roughly
+±60%/day of noise. Elapsed time alone is a bad gate — the fix is to wait until usage has
+actually moved far enough to measure. The 5-hour window clears several integer steps inside its
+lookback and needs no help, so it keeps a threshold of 1%.
+
+The practical effect is that the 5-hour rate appears within minutes, while the 7-day rate holds
+back until it has real signal — a few hours of moderate use, sooner if you are burning hard.
+A blank 7-day rate means "not measurable yet", not "zero".
+
+Samples only accumulate while a Claude Code session is open. Concurrent sessions share the
+files and all report the same account-wide numbers, so they simply feed each other more
+samples.
 
 ## Install
 
@@ -83,14 +91,17 @@ Requires `bash`, `jq`, and `awk`. Honours `NO_COLOR`.
 
 ## Tuning
 
-The knobs are the `burn_rate` call arguments — `lookback`, `min_span`, `sample_interval`, all in
-seconds:
+The knobs are the `burn_rate` call arguments — the first four are seconds, the last is percent:
 
 ```sh
-burn_rate 5h "$rl5" "${rl5_reset:-0}" 2700 300 60
+burn_rate 5h "$rl5" "${rl5_reset:-0}" 2700 300 60 1
+#                                      \    \   \  \
+#                               lookback  min_span  |  min_delta
+#                                            sample_interval
 ```
 
-A shorter lookback reacts faster and jitters more. Colours are the `CLR_*` variables at the top,
+A shorter lookback reacts faster and jitters more. Lowering `min_delta` on the 7-day window
+makes a number appear sooner, at the cost of it being largely noise. Colours are the `CLR_*` variables at the top,
 as xterm-256 codes.
 
 ## Testing
