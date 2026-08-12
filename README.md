@@ -110,3 +110,7 @@ echo '{
 
 Seed `~/.claude/cache/statusline-burn-5h` with an older sample to make a rate appear on the
 first run.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
