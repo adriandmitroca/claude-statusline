@@ -51,19 +51,18 @@ fmt_span() {
 # Samples of (time, used%) are kept per limit window so the statusline can
 # derive a slope. The window's resets_at doubles as the file header: when it
 # changes the quota rolled over, so the old samples are dropped.
-# used_percentage arrives as whole integers, so a small delta is mostly
-# quantisation error. min_delta gates on how far usage has actually moved,
-# which matters more than elapsed time for the slow-moving 7-day window.
-# Args: name pct reset_epoch lookback_s min_span_s sample_interval_s min_delta
+# Only the 5-hour window is sampled: its horizon is short enough that a recent
+# slope predicts it well. The 7-day window uses its window average instead.
+# Args: name pct reset_epoch lookback_s min_span_s sample_interval_s
 # Prints "<percent_per_hour> <exhaustion_epoch>", or nothing when the history
-# is too short or usage has not moved enough to measure.
+# is too short or usage has not moved.
 burn_rate() {
   local file="$HOME/.claude/cache/statusline-burn-$1" tmp
   mkdir -p "$HOME/.claude/cache"
   [ -f "$file" ] || : > "$file"
   tmp="$file.$$"
   awk -v now="$(date +%s)" -v pct="$2" -v marker="$3" -v look="$4" \
-      -v minspan="$5" -v interval="$6" -v mindelta="$7" -v out="$tmp" '
+      -v minspan="$5" -v interval="$6" -v out="$tmp" '
     BEGIN { n = 0 }
     NR == 1 { if ($0 != marker) stale = 1; next }
     !stale && $1 + 0 >= now - look && $1 + 0 <= now { t[n] = $1 + 0; p[n] = $2 + 0; n++ }
@@ -74,7 +73,7 @@ burn_rate() {
       printf("%s\n", marker) > out
       for (i = 0; i < n; i++) printf("%d %s\n", t[i], p[i]) > out
       close(out)
-      if (span < minspan || delta < mindelta || pct >= 100) exit
+      if (span < minspan || delta <= 0 || pct >= 100) exit
       rate = delta / span * 3600
       printf "%.2f %d\n", rate, now + (100 - pct) / rate * 3600
     }
@@ -131,7 +130,7 @@ if [ -n "$rl5" ]; then
   five_txt="$(clr "$(usage_color "$rl5")")⏳ 5h ${rl5}%"
   [ -n "$rl5_reset" ] && five_txt="${five_txt} →$(fmt_hm "$rl5_reset")"
   five_txt="${five_txt}$(rst)"
-  read -r rate5 eta5 < <(burn_rate 5h "$rl5" "${rl5_reset:-0}" 2700 300 60 1)
+  read -r rate5 eta5 < <(burn_rate 5h "$rl5" "${rl5_reset:-0}" 2700 300 60)
   if [ -n "$rate5" ]; then
     five_txt="${five_txt} $(clr $CLR_BURN)🔥$(fmt_rate "$rate5")%/h$(rst)"
     if [ -n "$rl5_reset" ] && [ "$eta5" -ge "$rl5_reset" ] 2>/dev/null; then
@@ -146,9 +145,19 @@ if [ -n "$rl7" ]; then
   week_txt="$(clr "$(usage_color "$rl7")")📅 7d ${rl7}%"
   [ -n "$rl7_reset" ] && week_txt="${week_txt} →$(fmt_span "$((rl7_reset - now))")"
   week_txt="${week_txt}$(rst)"
-  read -r rate7 eta7 < <(burn_rate 7d "$rl7" "${rl7_reset:-0}" 86400 1800 300 3)
+  # No sampling here. The weekly quota accumulates from a known start
+  # (resets_at - 7d) and used_percentage is cumulative since then, so the
+  # average pace is exact arithmetic and available immediately. Sampling a
+  # slope instead would extrapolate a burst of work across a whole week —
+  # 30 minutes of hard use reads as >100%/day, which nobody sustains.
+  read -r rate7 eta7 < <(awk -v now="$now" -v pct="$rl7" -v reset="${rl7_reset:-0}" 'BEGIN {
+    elapsed = now - (reset - 604800)
+    if (!reset || elapsed < 3600 || pct <= 0 || pct >= 100) exit
+    rate = pct / elapsed * 86400
+    printf "%.2f %d\n", rate, now + (100 - pct) / rate * 86400
+  }')
   if [ -n "$rate7" ]; then
-    week_txt="${week_txt} $(clr $CLR_BURN)🔥$(fmt_rate "$(awk -v r="$rate7" 'BEGIN{printf "%.4f", r*24}')")%/d$(rst)"
+    week_txt="${week_txt} $(clr $CLR_BURN)🔥$(fmt_rate "$rate7")%/d$(rst)"
     # Runway always shows: green when it outlasts the reset, red when it does not.
     if [ -n "$rl7_reset" ] && [ "$eta7" -ge "$rl7_reset" ] 2>/dev/null; then
       week_txt="${week_txt} $(clr $CLR_SAFE)⌛$(fmt_span "$((eta7 - now))") ✓$(rst)"

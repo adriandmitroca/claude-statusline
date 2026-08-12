@@ -39,10 +39,36 @@ nine days of headroom is itself the useful answer.
 Everything except the burn rate comes straight from the JSON that Claude Code pipes to the
 script. Nothing is scraped, guessed, or fetched.
 
-## How the burn rate works
+## How the rates are worked out
 
-Claude Code reports `used_percentage` and `resets_at` per limit window, but not a rate. So each
-render appends a `(timestamp, used%)` sample to a small file under `~/.claude/cache/`:
+Claude Code reports `used_percentage` and `resets_at` per window, but no rate. The two windows
+need different treatment, because a method that suits one is badly wrong for the other.
+
+### 7-day: window average, no sampling
+
+The weekly quota accumulates from a known start — `resets_at` minus 7 days — and
+`used_percentage` is cumulative since then. So the average pace is exact arithmetic:
+
+```
+rate    = used% / days elapsed in the window
+runway  = (100 − used%) / rate
+```
+
+No history, no state file, correct from the first render.
+
+The tempting alternative — sample the counter and measure its slope, as the 5-hour window does
+— produces garbage here. Half an hour of hard work moves the weekly counter 2–3%, which
+extrapolates to **over 100%/day**: a projection that assumes you work around the clock without
+sleeping. No sample-size threshold rescues it, because the flaw is the extrapolation, not the
+sample. A week-long horizon needs a week-shaped measurement, and the window average is one.
+
+It does mean the number is an average, not your current pace: three idle days followed by heavy
+use will read low. That is the right bias for a quota you have to make last days.
+
+### 5-hour: sampled slope
+
+Here recent pace *is* the signal — the window is short enough that you spend most of it in one
+sitting. Each render appends a `(timestamp, used%)` sample to `~/.claude/cache/`:
 
 ```
 1786538400          <- the window's resets_at, used as a header
@@ -50,29 +76,18 @@ render appends a `(timestamp, used%)` sample to a small file under `~/.claude/ca
 1786526944 14
 ```
 
-The slope from the oldest sample still inside the lookback window to the live reading gives the
-rate; `(100 − used) / rate` gives the exhaustion time. The header is the trick that keeps this
-honest — when `resets_at` changes the quota has rolled over, so the old samples are dropped
-rather than averaged into a new window.
+The slope from the oldest sample inside the lookback to the live reading gives the rate. The
+header is what keeps it honest — when `resets_at` changes the quota has rolled over, so the old
+samples are dropped rather than averaged into a new window.
 
-| Window | Lookback | History needed | Movement needed | Sample interval |
-|---|---|---|---|---|
-| 5-hour | 45 min | 5 min | 1% | 60 s |
-| 7-day | 24 h | 30 min | 3% | 5 min |
+| Lookback | History needed | Sample interval |
+|---|---|---|
+| 45 min | 5 min | 60 s |
 
-The **movement** column is the one that matters. `used_percentage` arrives as whole integers,
-so a 1% delta is mostly quantisation error: measured across half an hour it projects to roughly
-±60%/day of noise. Elapsed time alone is a bad gate — the fix is to wait until usage has
-actually moved far enough to measure. The 5-hour window clears several integer steps inside its
-lookback and needs no help, so it keeps a threshold of 1%.
-
-The practical effect is that the 5-hour rate appears within minutes, while the 7-day rate holds
-back until it has real signal — a few hours of moderate use, sooner if you are burning hard.
-A blank 7-day rate means "not measurable yet", not "zero".
-
-Samples only accumulate while a Claude Code session is open. Concurrent sessions share the
-files and all report the same account-wide numbers, so they simply feed each other more
-samples.
+The rate stays hidden until there is enough history and while usage is flat, so it appears a
+few minutes into a session. Samples only accumulate while a session is open; concurrent
+sessions share the file and all report the same account-wide numbers, so they simply feed each
+other more samples.
 
 ## Install
 
@@ -97,17 +112,16 @@ Requires `bash`, `jq`, and `awk`. Honours `NO_COLOR`.
 
 ## Tuning
 
-The knobs are the `burn_rate` call arguments — the first four are seconds, the last is percent:
+The 5-hour knobs are the `burn_rate` call arguments, all in seconds:
 
 ```sh
-burn_rate 5h "$rl5" "${rl5_reset:-0}" 2700 300 60 1
-#                                      \    \   \  \
-#                               lookback  min_span  |  min_delta
-#                                            sample_interval
+burn_rate 5h "$rl5" "${rl5_reset:-0}" 2700 300 60
+#                                     \    \   \
+#                              lookback  min_span  sample_interval
 ```
 
-A shorter lookback reacts faster and jitters more. Lowering `min_delta` on the 7-day window
-makes a number appear sooner, at the cost of it being largely noise. Colours are the `CLR_*` variables at the top,
+A shorter lookback reacts faster and jitters more. The 7-day figure has nothing to tune — it is
+arithmetic on values the harness already reports. Colours are the `CLR_*` variables at the top,
 as xterm-256 codes.
 
 ## Testing
@@ -125,8 +139,9 @@ echo '{
 }' | ./statusline.sh
 ```
 
-Seed `~/.claude/cache/statusline-burn-5h` with an older sample to make a rate appear on the
-first run.
+Seed `~/.claude/cache/statusline-burn-5h` with an older sample to make the 5-hour rate appear
+on the first run. The 7-day figure needs no seeding — vary `resets_at` to move it, since how far
+into the window you are is what drives the average.
 
 ## License
 
