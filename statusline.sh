@@ -35,8 +35,16 @@ usage_color() {
 fmt_hm() {
   if date -r 0 +%s >/dev/null 2>&1; then date -r "$1" +"%H:%M"; else date -d "@$1" +"%H:%M"; fi
 }
-fmt_day_hm() {
-  if date -r 0 +%s >/dev/null 2>&1; then date -r "$1" +"%a %H:%M"; else date -d "@$1" +"%a %H:%M"; fi
+# A duration in seconds as the coarsest unit that stays readable: 45m, 18h, 3.2d.
+# The 7-day window spans days, where a countdown beats a weekday-and-clock stamp.
+fmt_span() {
+  awk -v s="$1" 'BEGIN {
+    if (s < 0) s = 0
+    if (s < 3600)       printf "%dm", (s + 30) / 60
+    else if (s < 86400) printf "%dh", (s + 1800) / 3600
+    else if (s < 8640000) printf "%.1fd", s / 86400
+    else printf ">99d"
+  }'
 }
 
 # ---- burn rate ----
@@ -112,6 +120,7 @@ if [ -n "$ctx_rem" ] 2>/dev/null; then
 fi
 
 # ---- rate limits (reported by Claude Code itself) ----
+now=$(date +%s)
 rl5=$(round "$(echo "$input" | jq -r '.rate_limits.five_hour.used_percentage // empty' 2>/dev/null)")
 rl5_reset=$(echo "$input" | jq -r '.rate_limits.five_hour.resets_at // empty' 2>/dev/null)
 rl7=$(round "$(echo "$input" | jq -r '.rate_limits.seven_day.used_percentage // empty' 2>/dev/null)")
@@ -134,14 +143,17 @@ if [ -n "$rl5" ]; then
 fi
 week_txt=""
 if [ -n "$rl7" ]; then
-  week_txt="$(clr "$(usage_color "$rl7")")📅 7d ${rl7}%$(rst)"
+  week_txt="$(clr "$(usage_color "$rl7")")📅 7d ${rl7}%"
+  [ -n "$rl7_reset" ] && week_txt="${week_txt} →$(fmt_span "$((rl7_reset - now))")"
+  week_txt="${week_txt}$(rst)"
   read -r rate7 eta7 < <(burn_rate 7d "$rl7" "${rl7_reset:-0}" 86400 1800 300 3)
   if [ -n "$rate7" ]; then
     week_txt="${week_txt} $(clr $CLR_BURN)🔥$(fmt_rate "$(awk -v r="$rate7" 'BEGIN{printf "%.4f", r*24}')")%/d$(rst)"
+    # Runway always shows: green when it outlasts the reset, red when it does not.
     if [ -n "$rl7_reset" ] && [ "$eta7" -ge "$rl7_reset" ] 2>/dev/null; then
-      week_txt="${week_txt} $(clr $CLR_SAFE)✓$(rst)"
+      week_txt="${week_txt} $(clr $CLR_SAFE)⌛$(fmt_span "$((eta7 - now))") ✓$(rst)"
     else
-      week_txt="${week_txt} $(clr $CLR_EMPTY)⌛$(fmt_day_hm "$eta7")$(rst)"
+      week_txt="${week_txt} $(clr $CLR_EMPTY)⌛$(fmt_span "$((eta7 - now))")$(rst)"
     fi
   fi
 fi

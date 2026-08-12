@@ -22,13 +22,19 @@ your usage limits and when you will run out**.
 | | Meaning |
 |---|---|
 | 👤 | Signed-in account |
-| ⏳ `5h` | 5-hour quota used, `→` its reset time |
-| 📅 `7d` | 7-day quota used |
+| ⏳ `5h` | 5-hour quota used, `→` the clock time it resets |
+| 📅 `7d` | 7-day quota used, `→` **how long until it resets** |
 | 🔥 | Burn rate: `%/h` for the 5-hour window, `%/d` for the 7-day one |
-| ⌛ | Projected time you hit 100% — **only** when that lands before the reset |
-| ✓ | At this pace the quota outlives its window |
+| ⌛ | **How long the quota lasts** at that rate — a clock time on the 5-hour window, a countdown on the 7-day one |
+| ✓ | The runway outlasts the reset: you finish the window with quota to spare |
 | 💰 | Session cost, API-equivalent estimate |
 | 📝 | Lines added / removed this session |
+
+Read the 7-day segment as a pair: `→4.6d` is how long the window has left, `⌛9.0d` is how long
+your quota has left. Whichever is smaller is what actually limits you. The 5-hour window shows
+its `⌛` only when you are on track to run out, since a projection past the reset tells you
+nothing there; the 7-day runway always shows, because on a week-long horizon knowing you have
+nine days of headroom is itself the useful answer.
 
 Everything except the burn rate comes straight from the JSON that Claude Code pipes to the
 script. Nothing is scraped, guessed, or fetched.
