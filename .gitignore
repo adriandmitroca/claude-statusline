@@ -1,0 +1,5 @@
+.DS_Store
+# local test scaffolding — fake $HOME, seeded burn-rate samples, rendered payloads
+fakehome/
+*.local.json
+statusline-burn-*
