@@ -8,31 +8,39 @@ your usage limits and when you will run out**.
 
 ## Segments
 
-**Line 1 — context**
+```
+agent/fix-worktree-prune worktree  ⎇ fix/worktree-prune  Opus 5.5 ⚡  ctx ▰▰▰▰▰▰▰▱ 82%
+5h ▰▰▰▱▱▱▱▱ 36% →18:00 · 9%/h ✓  │  7d ▰▰▰▰▰▰▱▱ 77% →16h · 12%/d · lasts 1.9d ✓  │  ~$0.00  │  +12/-3  │  personal
+```
+
+**Line 1: context**
 
 | | Meaning |
 |---|---|
-| 📁 | Working directory, `$HOME` collapsed to `~` |
-| 🌿 | Git branch (short SHA when detached); hidden outside a repo |
-| 🤖 | Model, with ⚡ when fast mode is on |
-| 🧠 | Context window remaining — green above 40%, amber to 20%, red below |
+| location | Inside a repo, the repo name and the path below its root. A linked worktree is named after its main checkout and tagged `worktree`. Outside a repo, the path with `$HOME` as `~` |
+| `⎇` | Git branch (short SHA when detached). Hidden outside a repo |
+| model | Model, with ⚡ when fast mode is on |
+| `ctx` | Context window remaining: green above 40%, amber to 20%, red below |
 
-**Line 2 — account and usage**
+**Line 2: usage and account**
 
 | | Meaning |
 |---|---|
-| 👤 | Signed-in account |
-| ⏳ `5h` | 5-hour quota used, `→` the clock time it resets |
-| 📅 `7d` | 7-day quota used, `→` **how long until it resets** |
-| 🔥 | Burn rate: `%/h` for the 5-hour window, `%/d` for the 7-day one |
-| ⌛ | **How long the quota lasts** at that rate — a clock time on the 5-hour window, a countdown on the 7-day one |
-| ✓ | The runway outlasts the reset: you finish the window with quota to spare |
-| 💰 | Session cost, API-equivalent estimate |
-| 📝 | Lines added / removed this session |
+| `5h` | 5-hour quota used, then `→` the clock time it resets |
+| `7d` | 7-day quota used, then `→` **how long until it resets** |
+| `%/h`, `%/d` | Burn rate for each window |
+| `empty 16:40` | The 5-hour quota runs out before the reset, at this time |
+| `lasts 1.9d` | **How long the 7-day quota lasts** at that rate |
+| ✓ | The quota outlasts the reset: you finish the window with quota to spare |
+| `~$` | Session cost, API-equivalent estimate (dim: on a subscription it is not money spent) |
+| `+/-` | Lines added / removed this session |
+| account | `personal` for a consumer mailbox, else the first part of the account's domain |
 
-Read the 7-day segment as a pair: `→4.6d` is how long the window has left, `⌛9.0d` is how long
-your quota has left. Whichever is smaller is what actually limits you. The 5-hour window shows
-its `⌛` only when you are on track to run out, since a projection past the reset tells you
+Each meter has 8 cells and takes the colour of its percentage.
+
+Read the 7-day segment as a pair: `→4.6d` is how long the window has left, `lasts 9.0d` is how
+long your quota has left. Whichever is smaller is what actually limits you. The 5-hour window shows
+its `empty` time only when you are on track to run out, since a projection past the reset tells you
 nothing there; the 7-day runway always shows, because on a week-long horizon knowing you have
 nine days of headroom is itself the useful answer.
 

@@ -13,7 +13,6 @@ CLR_DIR='38;5;117'    # sky blue
 CLR_GIT='38;5;150'    # soft green
 CLR_MODEL='38;5;147'  # light purple
 CLR_FAST='38;5;220'   # bright gold
-CLR_COST='38;5;222'   # light gold
 CLR_DIFF='38;5;245'   # gray
 CLR_SEP='38;5;240'    # dim gray separator
 CLR_USER='38;5;110'   # muted blue
@@ -21,7 +20,18 @@ CLR_BURN='38;5;209'   # amber
 CLR_EMPTY='38;5;203'  # red — projected to hit the cap before it resets
 CLR_SAFE='38;5;114'   # green — projected to survive the window
 
-sep() { printf ' %s·%s ' "$(clr $CLR_SEP)" "$(rst)"; }
+CLR_DIM='38;5;244'    # labels and secondary values
+CLR_TAG='38;5;242'    # the worktree tag
+
+sep() { printf '  %s│%s  ' "$(clr $CLR_SEP)" "$(rst)"; }
+
+# An 8-cell meter for a percentage: ▰ filled, ▱ empty.
+meter() {
+  awk -v p="$1" 'BEGIN {
+    n = int(p * 8 / 100 + 0.5); if (n < 0) n = 0; if (n > 8) n = 8
+    for (i = 0; i < 8; i++) printf (i < n ? "▰" : "▱")
+  }'
+}
 
 # The harness reports percentages as floats (e.g. 29.999999999) — round before
 # printing and before any integer comparison, which would otherwise error out.
@@ -101,11 +111,36 @@ if [ -r "$acct_src" ]; then
   fi
   read -r acct_email < "$acct_cache" 2>/dev/null
 fi
+# A short label for the account, not the whole address: the domain's first part
+# for a work account, "personal" for a consumer mailbox.
+acct_label=""
+if [ -n "$acct_email" ]; then
+  domain="${acct_email#*@}"
+  case "$domain" in
+    gmail.com|googlemail.com|icloud.com|me.com|outlook.com|hotmail.com|live.com|yahoo.com|proton.me|protonmail.com|fastmail.com)
+      acct_label="personal" ;;
+    *) acct_label="${domain%%.*}" ;;
+  esac
+fi
 
 # ---- git ----
-git_branch=""
-if git rev-parse --git-dir >/dev/null 2>&1; then
-  git_branch=$(git branch --show-current 2>/dev/null || git rev-parse --short HEAD 2>/dev/null)
+# Inside a repo the location is the repo name plus the path below its root, not
+# the full path: a worktree under ~/code/worktrees/<repo>/<dir>
+# otherwise spends half the line on its prefix. A linked worktree is named after
+# the main checkout and tagged, since its own folder name is usually the branch.
+git_branch="" location="$current_dir" location_tag=""
+if top=$(git rev-parse --show-toplevel 2>/dev/null); then
+  git_branch=$(git branch --show-current 2>/dev/null)
+  [ -z "$git_branch" ] && git_branch=$(git rev-parse --short HEAD 2>/dev/null)
+  common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+  cwd_abs=$(echo "$input" | jq -r '.workspace.current_dir // .cwd // empty' 2>/dev/null)
+  sub="${cwd_abs#"$top"}"
+  if [ -n "$common" ] && [ "${common%/.git}" != "$top" ]; then
+    location="$(basename "${common%/.git}")/$(basename "$top")${sub}"
+    location_tag="worktree"
+  else
+    location="$(basename "$top")${sub}"
+  fi
 fi
 
 # ---- context window ----
@@ -115,7 +150,7 @@ if [ -n "$ctx_rem" ] 2>/dev/null; then
   if   [ "$ctx_rem" -le 20 ]; then CLR_CTX='38;5;203'
   elif [ "$ctx_rem" -le 40 ]; then CLR_CTX='38;5;215'
   else CLR_CTX='38;5;158'; fi
-  ctx_txt="${ctx_rem}%"
+  ctx_txt="ctx $(meter "$ctx_rem") ${ctx_rem}%"
 fi
 
 # ---- rate limits (reported by Claude Code itself) ----
@@ -127,24 +162,22 @@ rl7_reset=$(echo "$input" | jq -r '.rate_limits.seven_day.resets_at // empty' 2>
 
 five_txt=""
 if [ -n "$rl5" ]; then
-  five_txt="$(clr "$(usage_color "$rl5")")⏳ 5h ${rl5}%"
-  [ -n "$rl5_reset" ] && five_txt="${five_txt} →$(fmt_hm "$rl5_reset")"
-  five_txt="${five_txt}$(rst)"
+  five_txt="$(clr "$(usage_color "$rl5")")5h $(meter "$rl5") ${rl5}%$(rst)"
+  [ -n "$rl5_reset" ] && five_txt="${five_txt} $(clr $CLR_DIM)→$(fmt_hm "$rl5_reset")$(rst)"
   read -r rate5 eta5 < <(burn_rate 5h "$rl5" "${rl5_reset:-0}" 2700 300 60)
   if [ -n "$rate5" ]; then
-    five_txt="${five_txt} $(clr $CLR_BURN)🔥$(fmt_rate "$rate5")%/h$(rst)"
+    five_txt="${five_txt} $(clr $CLR_DIM)· $(clr $CLR_BURN)$(fmt_rate "$rate5")%/h$(rst)"
     if [ -n "$rl5_reset" ] && [ "$eta5" -ge "$rl5_reset" ] 2>/dev/null; then
       five_txt="${five_txt} $(clr $CLR_SAFE)✓$(rst)"
     else
-      five_txt="${five_txt} $(clr $CLR_EMPTY)⌛$(fmt_hm "$eta5")$(rst)"
+      five_txt="${five_txt} $(clr $CLR_DIM)·$(rst) $(clr $CLR_EMPTY)empty $(fmt_hm "$eta5")$(rst)"
     fi
   fi
 fi
 week_txt=""
 if [ -n "$rl7" ]; then
-  week_txt="$(clr "$(usage_color "$rl7")")📅 7d ${rl7}%"
-  [ -n "$rl7_reset" ] && week_txt="${week_txt} →$(fmt_span "$((rl7_reset - now))")"
-  week_txt="${week_txt}$(rst)"
+  week_txt="$(clr "$(usage_color "$rl7")")7d $(meter "$rl7") ${rl7}%$(rst)"
+  [ -n "$rl7_reset" ] && week_txt="${week_txt} $(clr $CLR_DIM)→$(fmt_span "$((rl7_reset - now))")$(rst)"
   # No sampling here. The weekly quota accumulates from a known start
   # (resets_at - 7d) and used_percentage is cumulative since then, so the
   # average pace is exact arithmetic and available immediately. Sampling a
@@ -157,12 +190,12 @@ if [ -n "$rl7" ]; then
     printf "%.2f %d\n", rate, now + (100 - pct) / rate * 86400
   }')
   if [ -n "$rate7" ]; then
-    week_txt="${week_txt} $(clr $CLR_BURN)🔥$(fmt_rate "$rate7")%/d$(rst)"
+    week_txt="${week_txt} $(clr $CLR_DIM)· $(clr $CLR_BURN)$(fmt_rate "$rate7")%/d $(clr $CLR_DIM)·$(rst)"
     # Runway always shows: green when it outlasts the reset, red when it does not.
     if [ -n "$rl7_reset" ] && [ "$eta7" -ge "$rl7_reset" ] 2>/dev/null; then
-      week_txt="${week_txt} $(clr $CLR_SAFE)⌛$(fmt_span "$((eta7 - now))") ✓$(rst)"
+      week_txt="${week_txt} $(clr $CLR_SAFE)lasts $(fmt_span "$((eta7 - now))") ✓$(rst)"
     else
-      week_txt="${week_txt} $(clr $CLR_EMPTY)⌛$(fmt_span "$((eta7 - now))")$(rst)"
+      week_txt="${week_txt} $(clr $CLR_EMPTY)lasts $(fmt_span "$((eta7 - now))")$(rst)"
     fi
   fi
 fi
@@ -173,25 +206,27 @@ added=$(echo "$input" | jq -r '.cost.total_lines_added // 0' 2>/dev/null)
 removed=$(echo "$input" | jq -r '.cost.total_lines_removed // 0' 2>/dev/null)
 
 cost_txt=""
-[[ "$cost_usd" =~ ^[0-9.]+$ ]] && cost_txt="$(clr $CLR_COST)💰 ~\$$(printf '%.2f' "$cost_usd")$(rst)"
+# Dim: on a subscription it is an API-price estimate, not money spent.
+[[ "$cost_usd" =~ ^[0-9.]+$ ]] && cost_txt="$(clr $CLR_DIM)~\$$(printf '%.2f' "$cost_usd")$(rst)"
 diff_txt=""
 if [ "$added" -gt 0 ] 2>/dev/null || [ "$removed" -gt 0 ] 2>/dev/null; then
-  diff_txt="$(clr $CLR_DIFF)📝 +${added}/-${removed}$(rst)"
+  diff_txt="$(clr $CLR_DIFF)+${added}/-${removed}$(rst)"
 fi
 
 # ---- render ----
-printf '📁 %s%s%s' "$(clr $CLR_DIR)" "$current_dir" "$(rst)"
-[ -n "$git_branch" ] && printf '  🌿 %s%s%s' "$(clr $CLR_GIT)" "$git_branch" "$(rst)"
-printf '  🤖 %s%s%s' "$(clr $CLR_MODEL)" "$model_name" "$(rst)"
+printf '%s%s%s' "$(clr "1;$CLR_DIR")" "$location" "$(rst)"
+[ -n "$location_tag" ] && printf ' %s%s%s' "$(clr $CLR_TAG)" "$location_tag" "$(rst)"
+[ -n "$git_branch" ] && printf '  %s⎇ %s%s' "$(clr $CLR_GIT)" "$git_branch" "$(rst)"
+printf '  %s%s%s' "$(clr $CLR_MODEL)" "$model_name" "$(rst)"
 [ "$fast_mode" = "true" ] && printf ' %s⚡%s' "$(clr $CLR_FAST)" "$(rst)"
-[ -n "$ctx_txt" ] && printf '  🧠 %s%s%s' "$(clr $CLR_CTX)" "$ctx_txt" "$(rst)"
+[ -n "$ctx_txt" ] && printf '  %s%s%s' "$(clr $CLR_CTX)" "$ctx_txt" "$(rst)"
 
 parts=()
-[ -n "$acct_email" ] && parts+=("$(clr $CLR_USER)👤 ${acct_email}$(rst)")
 [ -n "$five_txt" ] && parts+=("$five_txt")
 [ -n "$week_txt" ] && parts+=("$week_txt")
 [ -n "$cost_txt" ] && parts+=("$cost_txt")
 [ -n "$diff_txt" ] && parts+=("$diff_txt")
+[ -n "$acct_label" ] && parts+=("$(clr $CLR_USER)${acct_label}$(rst)")
 
 if [ "${#parts[@]}" -gt 0 ]; then
   printf '\n'
