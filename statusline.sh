@@ -16,9 +16,8 @@ CLR_FAST='38;5;220'   # bright gold
 CLR_DIFF='38;5;245'   # gray
 CLR_SEP='38;5;240'    # dim gray separator
 CLR_USER='38;5;110'   # muted blue
-CLR_BURN='38;5;209'   # amber
-CLR_EMPTY='38;5;203'  # red — projected to hit the cap before it resets
-CLR_SAFE='38;5;114'   # green — projected to survive the window
+CLR_EMPTY='38;5;203'  # red — using quota faster than the window passes
+CLR_SAFE='38;5;114'   # green — on pace
 
 CLR_DIM='38;5;244'    # labels and secondary values
 CLR_TAG='38;5;242'    # the worktree tag
@@ -63,42 +62,22 @@ fmt_span() {
   }'
 }
 
-# ---- burn rate ----
-# Samples of (time, used%) are kept per limit window so the statusline can
-# derive a slope. The window's resets_at doubles as the file header: when it
-# changes the quota rolled over, so the old samples are dropped.
-# Only the 5-hour window is sampled: its horizon is short enough that a recent
-# slope predicts it well. The 7-day window uses its window average instead.
-# Args: name pct reset_epoch lookback_s min_span_s sample_interval_s
-# Prints "<percent_per_hour> <exhaustion_epoch>", or nothing when the history
-# is too short or usage has not moved.
-burn_rate() {
-  local file="$HOME/.claude/cache/statusline-burn-$1" tmp
-  mkdir -p "$HOME/.claude/cache"
-  [ -f "$file" ] || : > "$file"
-  tmp="$file.$$"
-  awk -v now="$(date +%s)" -v pct="$2" -v marker="$3" -v look="$4" \
-      -v minspan="$5" -v interval="$6" -v out="$tmp" '
-    BEGIN { n = 0 }
-    NR == 1 { if ($0 != marker) stale = 1; next }
-    !stale && $1 + 0 >= now - look && $1 + 0 <= now { t[n] = $1 + 0; p[n] = $2 + 0; n++ }
-    END {
-      span = n ? now - t[0] : 0
-      delta = n ? pct - p[0] : 0
-      if (!n || now - t[n-1] >= interval) { t[n] = now; p[n] = pct; n++ }
-      printf("%s\n", marker) > out
-      for (i = 0; i < n; i++) printf("%d %s\n", t[i], p[i]) > out
-      close(out)
-      if (span < minspan || delta <= 0 || pct >= 100) exit
-      rate = delta / span * 3600
-      printf "%.2f %d\n", rate, now + (100 - pct) / rate * 3600
-    }
-  ' "$file" 2>/dev/null
-  mv -f "$tmp" "$file" 2>/dev/null || rm -f "$tmp"
-}
-
-fmt_rate() { # trims to one decimal below 10, whole numbers above
-  awk -v r="$1" 'BEGIN { printf (r < 10 ? "%.1f" : "%.0f"), r }'
+# ---- pace ----
+# Compares the quota used with the share of the window already passed. A
+# projected burn rate extrapolates the hours you work across nights and
+# weekends, so early in a window it calls a normal pace a runaway.
+# Usage up to 10 points ahead of the clock still reads as on pace.
+# Args: used_pct reset_epoch window_s
+pace() {
+  awk -v now="$now" -v pct="$1" -v reset="$2" -v win="$3" \
+      -v ok="$(clr $CLR_SAFE)" -v bad="$(clr $CLR_EMPTY)" -v off="$(rst)" 'BEGIN {
+    if (!reset) exit
+    elapsed = (win - (reset - now)) / win * 100
+    if (elapsed < 0) elapsed = 0; if (elapsed > 100) elapsed = 100
+    ahead = pct - elapsed
+    if (ahead > 10) printf "%s+%.0f ahead%s", bad, ahead, off
+    else printf "%son pace%s", ok, off
+  }'
 }
 
 # ---- extract data ----
@@ -157,40 +136,15 @@ rl7_reset=$(echo "$input" | jq -r '.rate_limits.seven_day.resets_at // empty' 2>
 five_txt=""
 if [ -n "$rl5" ]; then
   five_txt="$(clr "$(usage_color "$rl5")")5h $(meter "$rl5" "$(usage_color "$rl5")") ${rl5}%$(rst)"
-  [ -n "$rl5_reset" ] && five_txt="${five_txt} $(clr $CLR_DIM)→$(fmt_hm "$rl5_reset")$(rst)"
-  read -r rate5 eta5 < <(burn_rate 5h "$rl5" "${rl5_reset:-0}" 2700 300 60)
-  if [ -n "$rate5" ]; then
-    five_txt="${five_txt} $(clr $CLR_DIM)· $(clr $CLR_BURN)$(fmt_rate "$rate5")%/h$(rst)"
-    if [ -n "$rl5_reset" ] && [ "$eta5" -ge "$rl5_reset" ] 2>/dev/null; then
-      five_txt="${five_txt} $(clr $CLR_SAFE)✓$(rst)"
-    else
-      five_txt="${five_txt} $(clr $CLR_DIM)·$(rst) $(clr $CLR_EMPTY)empty $(fmt_hm "$eta5")$(rst)"
-    fi
+  if [ -n "$rl5_reset" ]; then
+    five_txt="${five_txt} $(clr $CLR_DIM)→$(fmt_hm "$rl5_reset") ·$(rst) $(pace "$rl5" "$rl5_reset" 18000)"
   fi
 fi
 week_txt=""
 if [ -n "$rl7" ]; then
   week_txt="$(clr "$(usage_color "$rl7")")7d $(meter "$rl7" "$(usage_color "$rl7")") ${rl7}%$(rst)"
-  [ -n "$rl7_reset" ] && week_txt="${week_txt} $(clr $CLR_DIM)→$(fmt_span "$((rl7_reset - now))")$(rst)"
-  # No sampling here. The weekly quota accumulates from a known start
-  # (resets_at - 7d) and used_percentage is cumulative since then, so the
-  # average pace is exact arithmetic and available immediately. Sampling a
-  # slope instead would extrapolate a burst of work across a whole week —
-  # 30 minutes of hard use reads as >100%/day, which nobody sustains.
-  read -r rate7 eta7 < <(awk -v now="$now" -v pct="$rl7" -v reset="${rl7_reset:-0}" 'BEGIN {
-    elapsed = now - (reset - 604800)
-    if (!reset || elapsed < 3600 || pct <= 0 || pct >= 100) exit
-    rate = pct / elapsed * 86400
-    printf "%.2f %d\n", rate, now + (100 - pct) / rate * 86400
-  }')
-  if [ -n "$rate7" ]; then
-    week_txt="${week_txt} $(clr $CLR_DIM)· $(clr $CLR_BURN)$(fmt_rate "$rate7")%/d $(clr $CLR_DIM)·$(rst)"
-    # Runway always shows: green when it outlasts the reset, red when it does not.
-    if [ -n "$rl7_reset" ] && [ "$eta7" -ge "$rl7_reset" ] 2>/dev/null; then
-      week_txt="${week_txt} $(clr $CLR_SAFE)lasts $(fmt_span "$((eta7 - now))") ✓$(rst)"
-    else
-      week_txt="${week_txt} $(clr $CLR_EMPTY)lasts $(fmt_span "$((eta7 - now))")$(rst)"
-    fi
+  if [ -n "$rl7_reset" ]; then
+    week_txt="${week_txt} $(clr $CLR_DIM)→$(fmt_span "$((rl7_reset - now))") ·$(rst) $(pace "$rl7" "$rl7_reset" 604800)"
   fi
 fi
 
