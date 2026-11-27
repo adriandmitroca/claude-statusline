@@ -22,14 +22,20 @@ CLR_SAFE='38;5;114'   # green — projected to survive the window
 
 CLR_DIM='38;5;244'    # labels and secondary values
 CLR_TAG='38;5;242'    # the worktree tag
+CLR_TRACK='38;5;238'  # unlit meter cells
 
 sep() { printf '  %s│%s  ' "$(clr $CLR_SEP)" "$(rst)"; }
 
-# An 8-cell meter for a percentage: ▰ filled, ▱ empty.
+# An 8-cell meter for a percentage: lit cells in the current colour, the rest dim.
+# Box-drawing ━ stays inside its cell; ▰▱ render wide in many fonts and swallow
+# the space after the meter. Without colour the unlit cells turn thin (─).
 meter() {
-  awk -v p="$1" 'BEGIN {
+  local off='━'; [ "$use_color" -eq 0 ] && off='─'
+  awk -v p="$1" -v dim="$(clr $CLR_TRACK)" -v on="$(clr "$2")" -v off="$off" 'BEGIN {
     n = int(p * 8 / 100 + 0.5); if (n < 0) n = 0; if (n > 8) n = 8
-    for (i = 0; i < 8; i++) printf (i < n ? "▰" : "▱")
+    printf "%s", on; for (i = 0; i < n; i++) printf "━"
+    printf "%s", dim; for (i = n; i < 8; i++) printf "%s", off
+    printf "%s", on
   }'
 }
 
@@ -111,18 +117,6 @@ if [ -r "$acct_src" ]; then
   fi
   read -r acct_email < "$acct_cache" 2>/dev/null
 fi
-# A short label for the account, not the whole address: the domain's first part
-# for a work account, "personal" for a consumer mailbox.
-acct_label=""
-if [ -n "$acct_email" ]; then
-  domain="${acct_email#*@}"
-  case "$domain" in
-    gmail.com|googlemail.com|icloud.com|me.com|outlook.com|hotmail.com|live.com|yahoo.com|proton.me|protonmail.com|fastmail.com)
-      acct_label="personal" ;;
-    *) acct_label="${domain%%.*}" ;;
-  esac
-fi
-
 # ---- git ----
 # Inside a repo the location is the repo name plus the path below its root, not
 # the full path: a worktree under ~/code/worktrees/<repo>/<dir>
@@ -150,7 +144,7 @@ if [ -n "$ctx_rem" ] 2>/dev/null; then
   if   [ "$ctx_rem" -le 20 ]; then CLR_CTX='38;5;203'
   elif [ "$ctx_rem" -le 40 ]; then CLR_CTX='38;5;215'
   else CLR_CTX='38;5;158'; fi
-  ctx_txt="ctx $(meter "$ctx_rem") ${ctx_rem}%"
+  ctx_txt="ctx $(meter "$ctx_rem" "$CLR_CTX") ${ctx_rem}%"
 fi
 
 # ---- rate limits (reported by Claude Code itself) ----
@@ -162,7 +156,7 @@ rl7_reset=$(echo "$input" | jq -r '.rate_limits.seven_day.resets_at // empty' 2>
 
 five_txt=""
 if [ -n "$rl5" ]; then
-  five_txt="$(clr "$(usage_color "$rl5")")5h $(meter "$rl5") ${rl5}%$(rst)"
+  five_txt="$(clr "$(usage_color "$rl5")")5h $(meter "$rl5" "$(usage_color "$rl5")") ${rl5}%$(rst)"
   [ -n "$rl5_reset" ] && five_txt="${five_txt} $(clr $CLR_DIM)→$(fmt_hm "$rl5_reset")$(rst)"
   read -r rate5 eta5 < <(burn_rate 5h "$rl5" "${rl5_reset:-0}" 2700 300 60)
   if [ -n "$rate5" ]; then
@@ -176,7 +170,7 @@ if [ -n "$rl5" ]; then
 fi
 week_txt=""
 if [ -n "$rl7" ]; then
-  week_txt="$(clr "$(usage_color "$rl7")")7d $(meter "$rl7") ${rl7}%$(rst)"
+  week_txt="$(clr "$(usage_color "$rl7")")7d $(meter "$rl7" "$(usage_color "$rl7")") ${rl7}%$(rst)"
   [ -n "$rl7_reset" ] && week_txt="${week_txt} $(clr $CLR_DIM)→$(fmt_span "$((rl7_reset - now))")$(rst)"
   # No sampling here. The weekly quota accumulates from a known start
   # (resets_at - 7d) and used_percentage is cumulative since then, so the
@@ -226,7 +220,7 @@ parts=()
 [ -n "$week_txt" ] && parts+=("$week_txt")
 [ -n "$cost_txt" ] && parts+=("$cost_txt")
 [ -n "$diff_txt" ] && parts+=("$diff_txt")
-[ -n "$acct_label" ] && parts+=("$(clr $CLR_USER)${acct_label}$(rst)")
+[ -n "$acct_email" ] && parts+=("$(clr $CLR_USER)${acct_email}$(rst)")
 
 if [ "${#parts[@]}" -gt 0 ]; then
   printf '\n'

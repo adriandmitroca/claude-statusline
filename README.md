@@ -9,8 +9,8 @@ your usage limits and when you will run out**.
 ## Segments
 
 ```
-agent/fix-worktree-prune worktree  ⎇ fix/worktree-prune  Opus 5.5 ⚡  ctx ▰▰▰▰▰▰▰▱ 82%
-5h ▰▰▰▱▱▱▱▱ 36% →18:00 · 9%/h ✓  │  7d ▰▰▰▰▰▰▱▱ 77% →16h · 12%/d · lasts 1.9d ✓  │  ~$0.00  │  +12/-3  │  personal
+agent/fix-worktree-prune worktree  ⎇ fix/worktree-prune  Opus 5.5 ⚡  ctx ━━━━━━━─ 82%
+5h ━━━───── 36% →18:00 · 9%/h ✓  │  7d ━━━━━━── 77% →16h · 12%/d · lasts 1.9d ✓  │  ~$0.00  │  +12/-3  │  you@example.com
 ```
 
 **Line 1: context**
@@ -34,9 +34,9 @@ agent/fix-worktree-prune worktree  ⎇ fix/worktree-prune  Opus 5.5 ⚡  ctx ▰
 | ✓ | The quota outlasts the reset: you finish the window with quota to spare |
 | `~$` | Session cost, API-equivalent estimate (dim: on a subscription it is not money spent) |
 | `+/-` | Lines added / removed this session |
-| account | `personal` for a consumer mailbox, else the first part of the account's domain |
+| account | The email of the signed-in Claude account |
 
-Each meter has 8 cells and takes the colour of its percentage.
+Each meter has 8 cells; the lit cells take the colour of its percentage.
 
 Read the 7-day segment as a pair: `→4.6d` is how long the window has left, `lasts 9.0d` is how
 long your quota has left. Whichever is smaller is what actually limits you. The 5-hour window shows
